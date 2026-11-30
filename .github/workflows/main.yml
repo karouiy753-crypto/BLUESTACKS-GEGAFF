@@ -15,26 +15,52 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Xcode
-        run: xcodebuild -version
-
-      - name: Extract project ZIP
+      - name: Check ZIP file
         run: |
-          mkdir source
-          ZIP=$(find . -maxdepth 2 -name "*.zip" | head -n 1)
+          ZIP=$(find . -type f -name "*.zip" -print -quit)
+
+          if [ -z "$ZIP" ]; then
+            echo "ERROR: Project ZIP file not found"
+            exit 1
+          fi
+
+          echo "Found ZIP: $ZIP"
+          mkdir -p source
           unzip -q "$ZIP" -d source
 
       - name: Find Xcode project
         run: |
           PROJECT=$(find source -name "*.xcodeproj" -print -quit)
+
+          if [ -z "$PROJECT" ]; then
+            echo "ERROR: No Xcode project found in ZIP"
+            find source -maxdepth 4 -type f
+            exit 1
+          fi
+
           echo "PROJECT=$PROJECT" >> $GITHUB_ENV
+          echo "Found project: $PROJECT"
 
       - name: Find scheme
         run: |
-          SCHEME=$(xcodebuild -list -project "$PROJECT" 2>/dev/null | awk '/Schemes:/{flag=1;next} flag && NF {gsub(/^[ \t]+/,""); print; exit}')
-          echo "SCHEME=$SCHEME" >> $GITHUB_ENV
+          xcodebuild -list -project "$PROJECT"
 
-      - name: Build iOS app
+          SCHEME=$(xcodebuild -list -project "$PROJECT" 2>/dev/null |
+            sed -n '/Schemes:/,$p' |
+            tail -n +2 |
+            sed '/^[[:space:]]*$/d' |
+            head -n 1 |
+            xargs)
+
+          if [ -z "$SCHEME" ]; then
+            echo "ERROR: No scheme found"
+            exit 1
+          fi
+
+          echo "SCHEME=$SCHEME" >> $GITHUB_ENV
+          echo "Using scheme: $SCHEME"
+
+      - name: Build iOS archive
         run: |
           xcodebuild \
             -project "$PROJECT" \
@@ -42,16 +68,26 @@ jobs:
             -configuration Release \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
-            -archivePath build/App.xcarchive \
+            -archivePath "$PWD/build/App.xcarchive" \
             archive \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO
+            CODE_SIGNING_ALLOWED=NO
 
-      - name: Package IPA
+      - name: Create IPA
         run: |
-          mkdir Payload
-          cp -R build/App.xcarchive/Products/Applications/*.app Payload/
-          zip -r BLUESTACKS-GEGAFF.ipa Payload
+          APP=$(find build/App.xcarchive/Products/Applications \
+            -maxdepth 1 -name "*.app" -print -quit)
+
+          if [ -z "$APP" ]; then
+            echo "ERROR: App was not created"
+            exit 1
+          fi
+
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+
+          zip -qr BLUESTACKS-GEGAFF.ipa Payload
+
+          ls -lh BLUESTACKS-GEGAFF.ipa
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
