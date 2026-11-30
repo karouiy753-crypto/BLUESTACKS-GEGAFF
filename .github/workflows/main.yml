@@ -15,56 +15,34 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Check ZIP file
+      - name: Find project ZIP
         run: |
           ZIP=$(find . -type f -name "*.zip" -print -quit)
-
           if [ -z "$ZIP" ]; then
-            echo "ERROR: Project ZIP file not found"
+            echo "Project ZIP not found"
             exit 1
           fi
+          echo "ZIP=$ZIP" >> $GITHUB_ENV
 
-          echo "Found ZIP: $ZIP"
+      - name: Extract project
+        run: |
           mkdir -p source
           unzip -q "$ZIP" -d source
 
       - name: Find Xcode project
         run: |
           PROJECT=$(find source -name "*.xcodeproj" -print -quit)
-
           if [ -z "$PROJECT" ]; then
-            echo "ERROR: No Xcode project found in ZIP"
-            find source -maxdepth 4 -type f
+            echo "Xcode project not found"
             exit 1
           fi
-
           echo "PROJECT=$PROJECT" >> $GITHUB_ENV
-          echo "Found project: $PROJECT"
 
-      - name: Find scheme
-        run: |
-          xcodebuild -list -project "$PROJECT"
-
-          SCHEME=$(xcodebuild -list -project "$PROJECT" 2>/dev/null |
-            sed -n '/Schemes:/,$p' |
-            tail -n +2 |
-            sed '/^[[:space:]]*$/d' |
-            head -n 1 |
-            xargs)
-
-          if [ -z "$SCHEME" ]; then
-            echo "ERROR: No scheme found"
-            exit 1
-          fi
-
-          echo "SCHEME=$SCHEME" >> $GITHUB_ENV
-          echo "Using scheme: $SCHEME"
-
-      - name: Build iOS archive
+      - name: Build app
         run: |
           xcodebuild \
             -project "$PROJECT" \
-            -scheme "$SCHEME" \
+            -scheme "BLUESTACKS-GEGAFF" \
             -configuration Release \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
@@ -74,20 +52,10 @@ jobs:
 
       - name: Create IPA
         run: |
-          APP=$(find build/App.xcarchive/Products/Applications \
-            -maxdepth 1 -name "*.app" -print -quit)
-
-          if [ -z "$APP" ]; then
-            echo "ERROR: App was not created"
-            exit 1
-          fi
-
+          APP=$(find build/App.xcarchive/Products/Applications -name "*.app" -print -quit)
           mkdir -p Payload
           cp -R "$APP" Payload/
-
           zip -qr BLUESTACKS-GEGAFF.ipa Payload
-
-          ls -lh BLUESTACKS-GEGAFF.ipa
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
