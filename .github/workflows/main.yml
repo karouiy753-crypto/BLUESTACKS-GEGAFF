@@ -3,19 +3,58 @@ name: Build iOS IPA
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
 
 jobs:
   build:
     runs-on: macos-latest
 
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Show project files
+      - name: Setup Xcode
+        run: xcodebuild -version
+
+      - name: Extract project ZIP
         run: |
-          find . -maxdepth 4 -type f
+          mkdir source
+          ZIP=$(find . -maxdepth 2 -name "*.zip" | head -n 1)
+          unzip -q "$ZIP" -d source
+
+      - name: Find Xcode project
+        run: |
+          PROJECT=$(find source -name "*.xcodeproj" -print -quit)
+          echo "PROJECT=$PROJECT" >> $GITHUB_ENV
+
+      - name: Find scheme
+        run: |
+          SCHEME=$(xcodebuild -list -project "$PROJECT" 2>/dev/null | awk '/Schemes:/{flag=1;next} flag && NF {gsub(/^[ \t]+/,""); print; exit}')
+          echo "SCHEME=$SCHEME" >> $GITHUB_ENV
 
       - name: Build iOS app
         run: |
-          xcodebuild -list -project *.xcodeproj
+          xcodebuild \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/App.xcarchive \
+            archive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO
+
+      - name: Package IPA
+        run: |
+          mkdir Payload
+          cp -R build/App.xcarchive/Products/Applications/*.app Payload/
+          zip -r BLUESTACKS-GEGAFF.ipa Payload
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: BLUESTACKS-GEGAFF-IPA
+          path: BLUESTACKS-GEGAFF.ipa
