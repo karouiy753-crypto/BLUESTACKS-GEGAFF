@@ -1,99 +1,131 @@
+
 name: Build BLUESTACKS-GEGAFF IPA
+
 on:
   workflow_dispatch:
   push:
     branches:
       - main
-permissions:
-  contents: read
+
+concurrency:
+  group: bluestacks-gegaff-build
+  cancel-in-progress: false
+
 jobs:
   build:
-    name: Build iOS IPA - ARM64
+    name: Build iOS IPA - Intel
     runs-on: macos-15-intel
     timeout-minutes: 60
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-      - name: Check environment
+
+      - name: Check runner architecture
         run: |
           set -euo pipefail
           echo "Checking architecture..."
           uname -m
           sw_vers
           xcodebuild -version
-          test "$(uname -m)" = "arm64"
-      - name: Extract project ZIP
+          test "$(uname -m)" = "x86_64"
+
+      - name: Locate project
         run: |
           set -euo pipefail
-          ZIP_FILE="$GITHUB_WORKSPACE/BLUESTACKS-GEGAFF-Fixed-Build.zip"
-          if [ ! -f "$ZIP_FILE" ]; then
-            echo "ERROR: Project ZIP not found: $ZIP_FILE"
-            exit 1
-          fi
-          mkdir -p "$GITHUB_WORKSPACE/extracted"
-          unzip -oq "$ZIP_FILE" -d "$GITHUB_WORKSPACE/extracted"
-          PROJECT_FILE=$(find "$GITHUB_WORKSPACE/extracted" -name project.yml -print -quit)
+
+          PROJECT_FILE="$(find . -name project.yml -not -path '*/.git/*' | head -n 1)"
+
           if [ -z "$PROJECT_FILE" ]; then
-            echo "ERROR: project.yml not found inside ZIP."
+            echo "ERROR: project.yml not found"
             exit 1
           fi
-          PROJECT_DIR=$(dirname "$PROJECT_FILE")
+
+          PROJECT_DIR="$(dirname "$PROJECT_FILE")"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Project found at: $PROJECT_DIR"
+
+          echo "Project found: $PROJECT_DIR"
+          ls -la "$PROJECT_DIR"
+
       - name: Install XcodeGen
         run: |
           set -euo pipefail
           brew install xcodegen
           xcodegen --version
+
       - name: Generate Xcode project
+        working-directory: ${{ env.PROJECT_DIR }}
         run: |
           set -euo pipefail
-          cd "$PROJECT_DIR"
           xcodegen generate
-          test -d BLUESTACKS-GEGAFF.xcodeproj
-      - name: Build unsigned iOS app
+          ls -la
+
+      - name: Verify AppIcon
+        working-directory: ${{ env.PROJECT_DIR }}
         run: |
           set -euo pipefail
-          mkdir -p "$GITHUB_WORKSPACE/build"
-          cd "$PROJECT_DIR"
-          set -o pipefail
+
+          find Resources/Assets.xcassets -maxdepth 3 -type f || true
+
+          if [ ! -f "Resources/Assets.xcassets/AppIcon.appiconset/Contents.json" ]; then
+            echo "ERROR: AppIcon.appiconset is missing"
+            exit 1
+          fi
+
+      - name: Build unsigned IPA
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          set -euo pipefail
+
           xcodebuild \
             -project BLUESTACKS-GEGAFF.xcodeproj \
             -scheme BLUESTACKS-GEGAFF \
             -configuration Release \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
-            -derivedDataPath "$GITHUB_WORKSPACE/build/DerivedData" \
+            -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY='' \
-            clean build 2>&1 | tee "$GITHUB_WORKSPACE/build/build.log"
+            CODE_SIGN_IDENTITY="" \
+            clean build
+
       - name: Package IPA
+        working-directory: ${{ env.PROJECT_DIR }}
         run: |
           set -euo pipefail
-          APP_PATH="$GITHUB_WORKSPACE/build/DerivedData/Build/Products/Release-iphoneos/BLUESTACKS-GEGAFF.app"
+
+          APP_PATH="build/Build/Products/Release-iphoneos/BLUESTACKS-GEGAFF.app"
+
           if [ ! -d "$APP_PATH" ]; then
-            echo "ERROR: Built app was not found."
+            echo "ERROR: Built app not found"
+            find build -name "*.app" -maxdepth 8
             exit 1
           fi
-          mkdir -p "$GITHUB_WORKSPACE/output/Payload"
-          cp -R "$APP_PATH" "$GITHUB_WORKSPACE/output/Payload/"
-          cd "$GITHUB_WORKSPACE/output"
+
+          mkdir -p output/Payload
+          cp -R "$APP_PATH" output/Payload/
+
+          cd output
           zip -qry BLUESTACKS-GEGAFF-unsigned.ipa Payload
+
           unzip -t BLUESTACKS-GEGAFF-unsigned.ipa
-          ls -lh BLUESTACKS-GEGAFF-unsigned.ipa
-      - name: Upload IPA artifact
+
+          echo "IPA created successfully"
+
+      - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
           name: BLUESTACKS-GEGAFF-unsigned-IPA
-          path: output/BLUESTACKS-GEGAFF-unsigned.ipa
+          path: ${{ env.PROJECT_DIR }}/output/BLUESTACKS-GEGAFF-unsigned.ipa
           if-no-files-found: error
-          retention-days: 14
-      - name: Upload build log if failed
+          retention-days: 7
+
+      - name: Upload build logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: BLUESTACKS-GEGAFF-build-log
-          path: build/build.log
+          name: BLUESTACKS-GEGAFF-Build-Logs
+          path: |
+            ${{ env.PROJECT_DIR }}/build/**/*.log
           if-no-files-found: ignore
           retention-days: 7
