@@ -1,89 +1,62 @@
-
 name: Build BLUESTACKS-GEGAFF IPA
-
 on:
   workflow_dispatch:
   push:
     branches:
       - main
-
 permissions:
   contents: read
-
 jobs:
   build:
-    name: Build iOS IPA
-    runs-on: macos-15-intel
+    name: Build iOS IPA - ARM64
+    runs-on: macos-26
     timeout-minutes: 60
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
       - name: Check environment
         run: |
+          set -euo pipefail
+          echo "Checking architecture..."
           uname -m
           sw_vers
           xcodebuild -version
-
+          test "$(uname -m)" = "arm64"
       - name: Extract project ZIP
         run: |
           set -euo pipefail
-
           ZIP_FILE="$GITHUB_WORKSPACE/BLUESTACKS-GEGAFF-Fixed-Build.zip"
-
           if [ ! -f "$ZIP_FILE" ]; then
             echo "ERROR: Project ZIP not found: $ZIP_FILE"
             exit 1
           fi
-
           mkdir -p "$GITHUB_WORKSPACE/extracted"
-
           unzip -oq "$ZIP_FILE" -d "$GITHUB_WORKSPACE/extracted"
-
           PROJECT_FILE=$(find "$GITHUB_WORKSPACE/extracted" -name project.yml -print -quit)
-
           if [ -z "$PROJECT_FILE" ]; then
             echo "ERROR: project.yml not found inside ZIP."
             exit 1
           fi
-
           PROJECT_DIR=$(dirname "$PROJECT_FILE")
-
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-
           echo "Project found at: $PROJECT_DIR"
-
       - name: Install XcodeGen
         run: |
           set -euo pipefail
-
-          if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
-          fi
-
+          brew install xcodegen
           xcodegen --version
-
       - name: Generate Xcode project
         run: |
           set -euo pipefail
-
           cd "$PROJECT_DIR"
-
           xcodegen generate
-
           test -d BLUESTACKS-GEGAFF.xcodeproj
-
       - name: Build unsigned iOS app
         run: |
           set -euo pipefail
-
           mkdir -p "$GITHUB_WORKSPACE/build"
-
           cd "$PROJECT_DIR"
-
           set -o pipefail
-
           xcodebuild \
             -project BLUESTACKS-GEGAFF.xcodeproj \
             -scheme BLUESTACKS-GEGAFF \
@@ -95,30 +68,20 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY='' \
             clean build 2>&1 | tee "$GITHUB_WORKSPACE/build/build.log"
-
       - name: Package IPA
         run: |
           set -euo pipefail
-
           APP_PATH="$GITHUB_WORKSPACE/build/DerivedData/Build/Products/Release-iphoneos/BLUESTACKS-GEGAFF.app"
-
           if [ ! -d "$APP_PATH" ]; then
             echo "ERROR: Built app was not found."
             exit 1
           fi
-
           mkdir -p "$GITHUB_WORKSPACE/output/Payload"
-
           cp -R "$APP_PATH" "$GITHUB_WORKSPACE/output/Payload/"
-
           cd "$GITHUB_WORKSPACE/output"
-
           zip -qry BLUESTACKS-GEGAFF-unsigned.ipa Payload
-
           unzip -t BLUESTACKS-GEGAFF-unsigned.ipa
-
           ls -lh BLUESTACKS-GEGAFF-unsigned.ipa
-
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
@@ -126,7 +89,6 @@ jobs:
           path: output/BLUESTACKS-GEGAFF-unsigned.ipa
           if-no-files-found: error
           retention-days: 14
-
       - name: Upload build log if failed
         if: failure()
         uses: actions/upload-artifact@v4
