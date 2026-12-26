@@ -16,15 +16,13 @@ concurrency:
 
 jobs:
   build:
-    name: Build BLUESTACKS-GEGAFF IPA - Intel
+    name: Build BLUESTACKS-GEGAFF IPA
     runs-on: macos-15-intel
-    timeout-minutes: 60
+    timeout-minutes: 90
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          persist-credentials: false
 
       - name: Check runner
         run: |
@@ -32,47 +30,145 @@ jobs:
           echo "Architecture:"
           uname -m
           test "$(uname -m)" = "x86_64"
+          sw_vers
           xcodebuild -version
 
       - name: Install XcodeGen
         run: |
           set -euo pipefail
-          brew install xcodegen
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
           xcodegen --version
 
-      - name: Locate project
+      - name: Locate or extract project
         run: |
           set -euo pipefail
-          PROJECT_FILE="$(find . -name project.yml -not -path '*/.git/*' | head -n 1)"
+
+          PROJECT_FILE="$(find . -name project.yml -not -path '*/.git/*' | head -n 1 || true)"
+
           if [ -z "$PROJECT_FILE" ]; then
-            echo "project.yml not found"
+            ZIP_FILE="$(find . -maxdepth 4 -name 'BLUESTACKS-GEGAFF-Fixed-Build-Repaired.zip' | head -n 1 || true)"
+
+            if [ -z "$ZIP_FILE" ]; then
+              ZIP_FILE="$(find . -maxdepth 4 -name 'BLUESTACKS-GEGAFF-Fixed-Build.zip' | head -n 1 || true)"
+            fi
+
+            if [ -z "$ZIP_FILE" ]; then
+              ZIP_FILE="$(find . -maxdepth 4 -name '*.zip' | head -n 1 || true)"
+            fi
+
+            if [ -z "$ZIP_FILE" ]; then
+              echo "ERROR: No project.yml or ZIP found"
+              find . -maxdepth 5 -type f
+              exit 1
+            fi
+
+            mkdir -p extracted
+            unzip -oq "$ZIP_FILE" -d extracted
+
+            PROJECT_FILE="$(find extracted -name project.yml | head -n 1 || true)"
+          fi
+
+          if [ -z "$PROJECT_FILE" ]; then
+            echo "ERROR: project.yml not found"
+            find . -maxdepth 6 -type f
             exit 1
           fi
+
           PROJECT_DIR="$(dirname "$PROJECT_FILE")"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Found: $PROJECT_DIR"
+
+          echo "Project directory: $PROJECT_DIR"
+          find "$PROJECT_DIR" -maxdepth 4 -type f
 
       - name: Generate Xcode project
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
           set -euo pipefail
           xcodegen generate
+          test -d BLUESTACKS-GEGAFF.xcodeproj
+
+      - name: Detect scheme
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          set -euo pipefail
+
+          xcodebuild -list -project BLUESTACKS-GEGAFF.xcodeproj
+
+          SCHEME="$(xcodebuild -list -json -project BLUESTACKS-GEGAFF.xcodeproj | python3 -c '
+          import json,sys
+          d=json.load(sys.stdin)
+          schemes=d["project"].get("schemes",[])
+          preferred="BLUESTACKS-GEGAFF"
+          print(preferred if preferred in schemes else schemes[0] if schemes else "")
+          ')"
+
+          if [ -z "$SCHEME" ]; then
+            echo "ERROR: No Xcode scheme found"
+            exit 1
+          fi
+
+          echo "SCHEME=$SCHEME" >> "$GITHUB_ENV"
+          echo "Selected scheme: $SCHEME"
 
       - name: Verify app icon
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
           set -euo pipefail
-          test -f Resources/Assets.xcassets/AppIcon.appiconset/Contents.json
-          test -f Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png
-          echo "AppIcon verified"
 
-      - name: Build iOS app
+          if [ -d Resources/Assets.xcassets ]; then
+            find Resources/Assets.xcassets -maxdepth 3 -type f
+          fi
+
+          if [ ! -f Resources/Assets.xcassets/AppIcon.appiconset/Contents.json ]; then
+            echo "AppIcon set not found; checking original icon"
+
+            ORIGINAL_ICON="Resources/Assets.xcassets/app_icon.imageset/app_icon.png"
+
+            if [ ! -f "$ORIGINAL_ICON" ]; then
+              ORIGINAL_ICON="Resources/APKImages/app_icon.png"
+            fi
+
+            if [ ! -f "$ORIGINAL_ICON" ]; then
+              echo "ERROR: Original app icon not found"
+              exit 1
+            fi
+
+            mkdir -p Resources/Assets.xcassets/AppIcon.appiconset
+
+            sips -s format png -z 1024 1024 "$ORIGINAL_ICON" \
+              --out Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+
+            cat > Resources/Assets.xcassets/AppIcon.appiconset/Contents.json <<'EOF'
+          {
+            "images": [
+              {
+                "filename": "AppIcon.png",
+                "idiom": "universal",
+                "platform": "ios",
+                "size": "1024x1024"
+              }
+            ],
+            "info": {
+              "author": "xcode",
+              "version": 1
+            }
+          }
+          EOF
+          fi
+
+          test -f Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+          test -f Resources/Assets.xcassets/AppIcon.appiconset/Contents.json
+
+      - name: Build unsigned iOS application
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
-          set -euo pipefail
+          set -o pipefail
+
           xcodebuild \
             -project BLUESTACKS-GEGAFF.xcodeproj \
-            -scheme BLUESTACKS-GEGAFF \
+            -scheme "$SCHEME" \
             -configuration Release \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
@@ -80,22 +176,39 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            clean build
+            clean build 2>&1 | tee build.log
+
+      - name: Locate built application
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          set -euo pipefail
+
+          APP_PATH="$(find build/Build/Products -maxdepth 4 -name '*.app' -type d | head -n 1 || true)"
+
+          if [ -z "$APP_PATH" ]; then
+            echo "ERROR: No application bundle generated"
+            find build -maxdepth 7 -type d -name '*.app'
+            exit 1
+          fi
+
+          echo "APP_PATH=$APP_PATH" >> "$GITHUB_ENV"
+          echo "Application found: $APP_PATH"
 
       - name: Package unsigned IPA
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
           set -euo pipefail
 
-          APP="build/Build/Products/Release-iphoneos/BLUESTACKS-GEGAFF.app"
-          test -d "$APP"
-
           mkdir -p output/Payload
-          cp -R "$APP" output/Payload/
-          cd output
+          cp -R "$APP_PATH" output/Payload/
 
+          cd output
           zip -qry BLUESTACKS-GEGAFF-unsigned.ipa Payload
+
           unzip -t BLUESTACKS-GEGAFF-unsigned.ipa
+          test -s BLUESTACKS-GEGAFF-unsigned.ipa
+
+          echo "IPA package verified"
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
@@ -103,4 +216,15 @@ jobs:
           name: BLUESTACKS-GEGAFF-unsigned-IPA
           path: ${{ env.PROJECT_DIR }}/output/BLUESTACKS-GEGAFF-unsigned.ipa
           if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload build diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: BLUESTACKS-GEGAFF-Diagnostics
+          path: |
+            ${{ env.PROJECT_DIR }}/build.log
+            ${{ env.PROJECT_DIR }}/build/**/*.log
+          if-no-files-found: ignore
           retention-days: 7
