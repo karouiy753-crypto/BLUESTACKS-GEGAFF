@@ -7,45 +7,32 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 concurrency:
   group: bluestacks-gegaff-build
   cancel-in-progress: false
 
 jobs:
   build:
-    name: Build iOS IPA - Intel
+    name: Build BLUESTACKS-GEGAFF IPA - Intel
     runs-on: macos-15-intel
     timeout-minutes: 60
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
-      - name: Check runner architecture
+      - name: Check runner
         run: |
           set -euo pipefail
-          echo "Checking architecture..."
+          echo "Architecture:"
           uname -m
-          sw_vers
-          xcodebuild -version
           test "$(uname -m)" = "x86_64"
-
-      - name: Locate project
-        run: |
-          set -euo pipefail
-
-          PROJECT_FILE="$(find . -name project.yml -not -path '*/.git/*' | head -n 1)"
-
-          if [ -z "$PROJECT_FILE" ]; then
-            echo "ERROR: project.yml not found"
-            exit 1
-          fi
-
-          PROJECT_DIR="$(dirname "$PROJECT_FILE")"
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-
-          echo "Project found: $PROJECT_DIR"
-          ls -la "$PROJECT_DIR"
+          xcodebuild -version
 
       - name: Install XcodeGen
         run: |
@@ -53,30 +40,36 @@ jobs:
           brew install xcodegen
           xcodegen --version
 
+      - name: Locate project
+        run: |
+          set -euo pipefail
+          PROJECT_FILE="$(find . -name project.yml -not -path '*/.git/*' | head -n 1)"
+          if [ -z "$PROJECT_FILE" ]; then
+            echo "project.yml not found"
+            exit 1
+          fi
+          PROJECT_DIR="$(dirname "$PROJECT_FILE")"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Found: $PROJECT_DIR"
+
       - name: Generate Xcode project
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
           set -euo pipefail
           xcodegen generate
-          ls -la
 
-      - name: Verify AppIcon
+      - name: Verify app icon
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
           set -euo pipefail
+          test -f Resources/Assets.xcassets/AppIcon.appiconset/Contents.json
+          test -f Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+          echo "AppIcon verified"
 
-          find Resources/Assets.xcassets -maxdepth 3 -type f || true
-
-          if [ ! -f "Resources/Assets.xcassets/AppIcon.appiconset/Contents.json" ]; then
-            echo "ERROR: AppIcon.appiconset is missing"
-            exit 1
-          fi
-
-      - name: Build unsigned IPA
+      - name: Build iOS app
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
           set -euo pipefail
-
           xcodebuild \
             -project BLUESTACKS-GEGAFF.xcodeproj \
             -scheme BLUESTACKS-GEGAFF \
@@ -89,28 +82,20 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             clean build
 
-      - name: Package IPA
+      - name: Package unsigned IPA
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
           set -euo pipefail
 
-          APP_PATH="build/Build/Products/Release-iphoneos/BLUESTACKS-GEGAFF.app"
-
-          if [ ! -d "$APP_PATH" ]; then
-            echo "ERROR: Built app not found"
-            find build -name "*.app" -maxdepth 8
-            exit 1
-          fi
+          APP="build/Build/Products/Release-iphoneos/BLUESTACKS-GEGAFF.app"
+          test -d "$APP"
 
           mkdir -p output/Payload
-          cp -R "$APP_PATH" output/Payload/
-
+          cp -R "$APP" output/Payload/
           cd output
+
           zip -qry BLUESTACKS-GEGAFF-unsigned.ipa Payload
-
           unzip -t BLUESTACKS-GEGAFF-unsigned.ipa
-
-          echo "IPA created successfully"
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
@@ -118,14 +103,4 @@ jobs:
           name: BLUESTACKS-GEGAFF-unsigned-IPA
           path: ${{ env.PROJECT_DIR }}/output/BLUESTACKS-GEGAFF-unsigned.ipa
           if-no-files-found: error
-          retention-days: 7
-
-      - name: Upload build logs on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: BLUESTACKS-GEGAFF-Build-Logs
-          path: |
-            ${{ env.PROJECT_DIR }}/build/**/*.log
-          if-no-files-found: ignore
           retention-days: 7
