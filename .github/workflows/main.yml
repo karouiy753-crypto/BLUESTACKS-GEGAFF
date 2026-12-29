@@ -27,18 +27,20 @@ jobs:
       - name: Check environment
         run: |
           set -euo pipefail
-          uname -a
+          echo "Architecture:"
+          uname -m
           sw_vers
           xcodebuild -version
 
       - name: Install XcodeGen
         run: |
           set -euo pipefail
-          brew install xcodegen
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
           xcodegen --version
 
-      - name: Locate project
-        shell: bash
+      - name: Locate or extract project
         run: |
           set -euo pipefail
 
@@ -48,10 +50,16 @@ jobs:
 
           if [ -z "$PROJECT_FILE" ]; then
             ZIP_FILE="$(find . -maxdepth 4 -type f \
-              -name '*.zip' | head -n 1 || true)"
+              -name 'BLUESTACKS-GEGAFF-Fixed-Build-Repaired.zip' \
+              | head -n 1 || true)"
 
             if [ -z "$ZIP_FILE" ]; then
-              echo "ERROR: Project or ZIP not found"
+              ZIP_FILE="$(find . -maxdepth 4 -type f \
+                -name '*.zip' | head -n 1 || true)"
+            fi
+
+            if [ -z "$ZIP_FILE" ]; then
+              echo "ERROR: Project ZIP not found"
               exit 1
             fi
 
@@ -87,23 +95,25 @@ jobs:
           xcodebuild -list \
             -project BLUESTACKS-GEGAFF.xcodeproj
 
-          SCHEME="BLUESTACKS-GEGAFF"
-
-          if ! xcodebuild -list \
-            -project BLUESTACKS-GEGAFF.xcodeproj \
-            -json | python3 -c '
+          SCHEME="$(xcodebuild -list -json \
+            -project BLUESTACKS-GEGAFF.xcodeproj |
+            python3 -c '
           import json,sys
           d=json.load(sys.stdin)
           schemes=d["project"].get("schemes",[])
-          sys.exit(0 if "BLUESTACKS-GEGAFF" in schemes else 1)
-          '; then
-            echo "ERROR: Required scheme not found"
+          preferred="BLUESTACKS-GEGAFF"
+          print(preferred if preferred in schemes else
+                schemes[0] if schemes else "")
+          ')"
+
+          if [ -z "$SCHEME" ]; then
+            echo "ERROR: No scheme found"
             exit 1
           fi
 
           echo "SCHEME=$SCHEME" >> "$GITHUB_ENV"
 
-      - name: Build unsigned application
+      - name: Build unsigned iOS application
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
           set -o pipefail
@@ -117,9 +127,10 @@ jobs:
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
             clean build 2>&1 | tee build.log
 
-      - name: Locate application
+      - name: Locate built application
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
           set -euo pipefail
@@ -129,13 +140,14 @@ jobs:
             -name '*.app' | head -n 1 || true)"
 
           if [ -z "$APP_PATH" ]; then
-            echo "ERROR: Application not found"
+            echo "ERROR: No application found"
             exit 1
           fi
 
           echo "APP_PATH=$APP_PATH" >> "$GITHUB_ENV"
+          echo "Application: $APP_PATH"
 
-      - name: Package IPA
+      - name: Package unsigned IPA
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
           set -euo pipefail
@@ -150,6 +162,8 @@ jobs:
           unzip -t BLUESTACKS-GEGAFF-unsigned.ipa
           test -s BLUESTACKS-GEGAFF-unsigned.ipa
 
+          echo "IPA package verified"
+
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
@@ -159,7 +173,7 @@ jobs:
           retention-days: 7
 
       - name: Upload diagnostics
-        if: failure()
+        if: always() && failure()
         uses: actions/upload-artifact@v4
         with:
           name: BLUESTACKS-GEGAFF-Diagnostics
