@@ -1,20 +1,127 @@
-      - name: Extract project ZIP
+name: Build BLUESTACKS-GEGAFF IPA
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+permissions:
+  contents: read
+concurrency:
+  group: bluestacks-gegaff-build
+  cancel-in-progress: true
+jobs:
+  build:
+    name: Build BLUESTACKS-GEGAFF IPA
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      # 1. Download repository
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      # 2. Check ZIP file
+      - name: Check project ZIP
         run: |
           ZIP="BLUESTACKS-GEGAFF-Fixed-Build-Repaired.zip"
           if [ ! -f "$ZIP" ]; then
-            echo "ERROR: $ZIP not found"
+            echo "ERROR: ZIP file not found!"
+            echo "Repository files:"
             ls -la
             exit 1
           fi
+      # 3. Extract ZIP
+      - name: Extract project ZIP
+        run: |
+          ZIP="BLUESTACKS-GEGAFF-Fixed-Build-Repaired.zip"
           mkdir -p extracted
           unzip -o "$ZIP" -d extracted
           PROJECT_YML=$(find extracted -name project.yml -print -quit)
           if [ -z "$PROJECT_YML" ]; then
             echo "ERROR: project.yml not found inside ZIP"
+            find extracted -maxdepth 3 -type f | head -100
             exit 1
           fi
           ROOT=$(dirname "$PROJECT_YML")
+          echo "Project folder: $ROOT"
           cp -a "$ROOT"/. .
-      - name: Generate project
+          if [ ! -f project.yml ]; then
+            echo "ERROR: project.yml was not copied"
+            exit 1
+          fi
+      # 4. Select Xcode
+      - name: Select Xcode
+        run: |
+          sudo xcode-select -s /Applications/Xcode.app
+          xcodebuild -version
+      # 5. Install XcodeGen
+      - name: Install XcodeGen
+        run: |
+          brew install xcodegen
+          xcodegen --version
+      # 6. Generate Xcode project
+      - name: Generate Xcode project
         run: |
           xcodegen generate
+          ls -la
+      # 7. Detect project and scheme
+      - name: Detect project and scheme
+        id: detect
+        run: |
+          PROJECT=$(find . -maxdepth 2 -name "*.xcodeproj" -print -quit)
+          if [ -z "$PROJECT" ]; then
+            echo "ERROR: Xcode project not found"
+            exit 1
+          fi
+          PROJECT_NAME=$(basename "$PROJECT")
+          SCHEME=$(xcodebuild -list -json -project "$PROJECT" | \
+            python3 -c \
+            "import json,sys; d=json.load(sys.stdin); print(d['project']['schemes'][0])")
+          echo "project=$PROJECT_NAME" >> "$GITHUB_OUTPUT"
+          echo "scheme=$SCHEME" >> "$GITHUB_OUTPUT"
+          echo "Project: $PROJECT_NAME"
+          echo "Scheme: $SCHEME"
+      # 8. Build iOS application
+      - name: Build iOS application
+        run: |
+          xcodebuild \
+            -project "${{ steps.detect.outputs.project }}" \
+            -scheme "${{ steps.detect.outputs.scheme }}" \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+      # 9. Find compiled application
+      - name: Find compiled app
+        run: |
+          APP=$(find build/Build/Products/Release-iphoneos \
+            -maxdepth 1 -name "*.app" -print -quit)
+          if [ -z "$APP" ]; then
+            echo "ERROR: Compiled app not found"
+            exit 1
+          fi
+          echo "APP_PATH=$APP" >> "$GITHUB_ENV"
+          echo "Found: $APP"
+      # 10. Create IPA
+      - name: Create IPA
+        run: |
+          rm -rf Payload
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          rm -f BLUESTACKS-GEGAFF.ipa
+          zip -r BLUESTACKS-GEGAFF.ipa Payload
+          if [ ! -s BLUESTACKS-GEGAFF.ipa ]; then
+            echo "ERROR: IPA creation failed"
+            exit 1
+          fi
+          echo "IPA created successfully"
+          ls -lh BLUESTACKS-GEGAFF.ipa
+      # 11. Upload IPA
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BLUESTACKS-GEGAFF-IPA
+          path: BLUESTACKS-GEGAFF.ipa
+          if-no-files-found: error
+          retention-days: 7
