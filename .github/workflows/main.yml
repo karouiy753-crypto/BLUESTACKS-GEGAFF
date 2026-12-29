@@ -1,69 +1,20 @@
-name: Build BLUESTACKS-GEGAFF IPA
-on:
-  workflow_dispatch:
-  push:
-    branches:
-      - main
-permissions:
-  contents: read
-concurrency:
-  group: bluestacks-gegaff-build
-  cancel-in-progress: true
-jobs:
-  build:
-    name: Build IPA
-    runs-on: macos-15
-    timeout-minutes: 90
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-      - name: Select Xcode
+      - name: Extract project ZIP
         run: |
-          sudo xcode-select -s /Applications/Xcode.app
-          xcodebuild -version
-      - name: Install XcodeGen
-        run: |
-          brew install xcodegen
+          ZIP="BLUESTACKS-GEGAFF-Fixed-Build-Repaired.zip"
+          if [ ! -f "$ZIP" ]; then
+            echo "ERROR: $ZIP not found"
+            ls -la
+            exit 1
+          fi
+          mkdir -p extracted
+          unzip -o "$ZIP" -d extracted
+          PROJECT_YML=$(find extracted -name project.yml -print -quit)
+          if [ -z "$PROJECT_YML" ]; then
+            echo "ERROR: project.yml not found inside ZIP"
+            exit 1
+          fi
+          ROOT=$(dirname "$PROJECT_YML")
+          cp -a "$ROOT"/. .
       - name: Generate project
         run: |
-          if [ ! -f project.yml ]; then
-            echo "ERROR: project.yml not found"
-            exit 1
-          fi
           xcodegen generate
-      - name: Find scheme
-        id: scheme
-        run: |
-          SCHEME=$(xcodebuild -list -json \
-            | python3 -c \
-            "import json,sys; d=json.load(sys.stdin); print(d['project']['schemes'][0])")
-          echo "scheme=$SCHEME" >> "$GITHUB_OUTPUT"
-      - name: Build app
-        run: |
-          xcodebuild \
-            -project BLUESTACKS-GEGAFF.xcodeproj \
-            -scheme "${{ steps.scheme.outputs.scheme }}" \
-            -configuration Release \
-            -sdk iphoneos \
-            -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            build
-      - name: Package IPA
-        run: |
-          APP=$(find build/Build/Products/Release-iphoneos \
-            -maxdepth 1 -name "*.app" -print -quit)
-          if [ -z "$APP" ]; then
-            echo "ERROR: .app not found"
-            exit 1
-          fi
-          mkdir -p Payload
-          cp -R "$APP" Payload/
-          zip -r BLUESTACKS-GEGAFF.ipa Payload
-      - name: Upload IPA
-        uses: actions/upload-artifact@v4
-        with:
-          name: BLUESTACKS-GEGAFF-IPA
-          path: BLUESTACKS-GEGAFF.ipa
-          if-no-files-found: error
-          retention-days: 7
